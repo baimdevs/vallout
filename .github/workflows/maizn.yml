@@ -1,16 +1,16 @@
-name: Render Animasi Edukasi 3D
+name: Render Animasi 3D - Blokir Situs
 
 on:
   push:
     paths:
-      - 'animasi-edukasi-3d.zip'
-      - '.github/workflows/render-3d.yml'
+      - 'animasi-edukasi-3d-blokir-situs.zip'
+      - '.github/workflows/render-blokir-situs.yml'
   workflow_dispatch:
     inputs:
       episode:
         description: 'ID folder episode di dalam episodes/'
         required: true
-        default: '01-apa-itu-ip'
+        default: '02-cara-blokir-situs'
         type: string
       enable_tts:
         description: 'Generate voiceover otomatis pakai Edge-TTS?'
@@ -27,7 +27,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: render-3d-${{ github.ref }}
+  group: render-blokir-situs-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -35,9 +35,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
-      ZIP_FILE: animasi-edukasi-3d.zip
-      WORK_DIR: animasi-edukasi-3d
-      EPISODE_ID: ${{ inputs.episode || '01-apa-itu-ip' }}
+      ZIP_FILE: animasi-edukasi-3d-blokir-situs.zip
+      WORK_DIR: animasi-edukasi-3d-blokir-situs
+      COMPOSITION_ID: BlokirSitus
+      EPISODE_ID: ${{ inputs.episode || '02-cara-blokir-situs' }}
       ENABLE_TTS: ${{ inputs.enable_tts || false }}
       TTS_VOICE: ${{ inputs.voice || 'id-ID-ArdiNeural' }}
 
@@ -88,7 +89,7 @@ jobs:
             ~/.npm
             ~/.cache/remotion
             ${{ env.WORK_DIR }}/node_modules/.remotion
-          key: remotion-${{ runner.os }}-${{ hashFiles('animasi-edukasi-3d/package.json') }}
+          key: remotion-${{ runner.os }}-${{ hashFiles('animasi-edukasi-3d-blokir-situs/package.json') }}
           restore-keys: |
             remotion-${{ runner.os }}-
 
@@ -114,7 +115,7 @@ jobs:
             "$ASOUND_PKG"
 
       - name: Install dependensi Node.js
-        working-directory: animasi-edukasi-3d
+        working-directory: animasi-edukasi-3d-blokir-situs
         run: |
           set -euo pipefail
           if [ -f "package-lock.json" ]; then
@@ -124,11 +125,11 @@ jobs:
           fi
 
       - name: Typecheck TypeScript
-        working-directory: animasi-edukasi-3d
+        working-directory: animasi-edukasi-3d-blokir-situs
         run: npm run typecheck
 
       - name: Fetch aset eksternal (skip otomatis jika prosedural)
-        working-directory: animasi-edukasi-3d
+        working-directory: animasi-edukasi-3d-blokir-situs
         run: node scripts/fetch-assets.mjs --episode "$EPISODE_ID"
 
       - name: Setup Python untuk Edge-TTS
@@ -139,14 +140,14 @@ jobs:
 
       - name: Generate voiceover Edge-TTS
         if: env.ENABLE_TTS == 'true'
-        working-directory: animasi-edukasi-3d
+        working-directory: animasi-edukasi-3d-blokir-situs
         run: |
           set -euo pipefail
           pip install --no-cache-dir -r scripts/requirements.txt
           python3 scripts/generate-tts.py --episode "$EPISODE_ID" --voice "$TTS_VOICE"
 
       - name: Render video Full 3D (Remotion + software WebGL)
-        working-directory: animasi-edukasi-3d
+        working-directory: animasi-edukasi-3d-blokir-situs
         run: |
           set -euo pipefail
           mkdir -p out
@@ -155,7 +156,7 @@ jobs:
           else
             PROPS="{\"hasAudio\":false}"
           fi
-          npx remotion render src/index.ts ApaItuIP "out/${EPISODE_ID}.mp4" \
+          npx remotion render src/index.ts "$COMPOSITION_ID" "out/${EPISODE_ID}.mp4" \
             --gl=swangle \
             --props="$PROPS" \
             --concurrency=2
@@ -164,7 +165,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: video-${{ env.EPISODE_ID }}
-          path: animasi-edukasi-3d/out/${{ env.EPISODE_ID }}.mp4
+          path: animasi-edukasi-3d-blokir-situs/out/${{ env.EPISODE_ID }}.mp4
           if-no-files-found: error
           retention-days: 14
           
