@@ -2,12 +2,35 @@ name: Build VaultKu APK (Unzip + Rust NDK + Compose)
 
 on:
   push:
-    branches: [ main, master ]
+    branches:
+      - main
+      - master
+    paths:
+      - 'vault-android.zip'
+      - 'vault-android/**'
+      - '.github/workflows/main.yml'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PROJECT_DIR: vault-android
+  ZIP_FILE: vault-android.zip
+  NDK_VERSION: '27.2.12479018'
+  COMPILE_SDK: '35'
+  BUILD_TOOLS: '35.0.0'
+  GRADLE_VERSION: '8.9'
+
 jobs:
-  build:
+  build-debug-apk:
+    name: Build Rust (.so) & Debug APK
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
@@ -15,14 +38,14 @@ jobs:
 
       - name: Unzip project archive
         run: |
-          if [ -f "vault-android.zip" ]; then
-            rm -rf vault-android
-            unzip -o vault-android.zip -d .
-          elif [ ! -d "vault-android" ]; then
-            echo "ERROR: vault-android.zip atau folder vault-android tidak ditemukan!"
+          if [ -f "$ZIP_FILE" ]; then
+            rm -rf "$PROJECT_DIR"
+            unzip -o "$ZIP_FILE" -d .
+          elif [ ! -d "$PROJECT_DIR" ]; then
+            echo "::error::File $ZIP_FILE atau folder $PROJECT_DIR tidak ditemukan."
             exit 1
           fi
-          ls -la vault-android
+          ls -la "$PROJECT_DIR"
 
       - name: Setup JDK 17
         uses: actions/setup-java@v4
@@ -30,22 +53,39 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Cache Android NDK
+        id: cache-ndk
+        uses: actions/cache@v4
+        with:
+          path: /usr/local/lib/android/sdk/ndk/${{ env.NDK_VERSION }}
+          key: ${{ runner.os }}-android-ndk-${{ env.NDK_VERSION }}
+
       - name: Setup Android SDK & NDK (r27+)
         run: |
           SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          SDKMANAGER=$(command -v sdkmanager || ls "$SDK_ROOT"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -n 1)
+          SDKMANAGER="$(command -v sdkmanager || find "$SDK_ROOT/cmdline-tools" -name sdkmanager | sort -V | tail -n 1)"
+
           yes | "$SDKMANAGER" --licenses > /dev/null || true
-          "$SDKMANAGER" "ndk;27.2.12479018" "platforms;android-35" "build-tools;35.0.0"
-          echo "ANDROID_HOME=$SDK_ROOT" >> $GITHUB_ENV
-          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> $GITHUB_ENV
-          echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/27.2.12479018" >> $GITHUB_ENV
+
+          PACKAGES=("platforms;android-${COMPILE_SDK}" "build-tools;${BUILD_TOOLS}")
+          if [ ! -d "$SDK_ROOT/ndk/${NDK_VERSION}" ]; then
+            PACKAGES+=("ndk;${NDK_VERSION}")
+          fi
+
+          "$SDKMANAGER" "${PACKAGES[@]}"
+
+          {
+            echo "ANDROID_HOME=$SDK_ROOT"
+            echo "ANDROID_SDK_ROOT=$SDK_ROOT"
+            echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/${NDK_VERSION}"
+          } >> "$GITHUB_ENV"
 
       - name: Setup Rust toolchain & Android targets
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi
 
-      - name: Cache Cargo & install cargo-ndk
+      - name: Cache Cargo & cargo-ndk
         uses: actions/cache@v4
         with:
           path: |
@@ -54,49 +94,54 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             vault-android/rust-core/target/
-          key: ${{ runner.os }}-cargo-ndk-${{ hashFiles('vault-android/rust-core/Cargo.toml') }}
+          key: ${{ runner.os }}-cargo-ndk-${{ hashFiles('vault-android/rust-core/Cargo.toml', 'vault-android/rust-core/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-ndk-
 
-      - name: Ensure cargo-ndk is installed
+      - name: Install cargo-ndk if missing
         run: |
           if ! command -v cargo-ndk &> /dev/null; then
             cargo install cargo-ndk --locked
           fi
+          cargo ndk --version
 
       - name: Run Rust unit tests
-        working-directory: vault-android/rust-core
+        working-directory: ${{ env.PROJECT_DIR }}/rust-core
         run: cargo test --release
 
       - name: Build Rust native libraries (.so) with 16KB page alignment
-        working-directory: vault-android
+        working-directory: ${{ env.PROJECT_DIR }}/rust-core
         env:
           RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384"
         run: |
-          mkdir -p app/src/main/jniLibs
+          mkdir -p ../app/src/main/jniLibs
           cargo ndk \
             -t arm64-v8a \
             -t armeabi-v7a \
-            -o app/src/main/jniLibs \
-            build --release \
-            --manifest-path rust-core/Cargo.toml
+            -o ../app/src/main/jniLibs \
+            build --release
 
       - name: Verify JNI symbols
-        working-directory: vault-android
+        working-directory: ${{ env.PROJECT_DIR }}
         run: |
           ls -lh app/src/main/jniLibs/arm64-v8a/libvault_core.so
+          ls -lh app/src/main/jniLibs/armeabi-v7a/libvault_core.so
           nm -D --defined-only app/src/main/jniLibs/arm64-v8a/libvault_core.so | grep Java_com_vaultandroid_app_crypto_VaultCrypto
 
-      - name: Setup Gradle 8.9
+      - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.9'
+          gradle-version: ${{ env.GRADLE_VERSION }}
 
       - name: Build Debug APK
-        working-directory: vault-android
+        working-directory: ${{ env.PROJECT_DIR }}
         run: gradle assembleDebug --stacktrace
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: VaultKu-debug-apk
-          path: vault-android/app/build/outputs/apk/debug/*.apk
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
           
