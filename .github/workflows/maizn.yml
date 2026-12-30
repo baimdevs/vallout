@@ -1,0 +1,170 @@
+name: Render Animasi Edukasi 3D
+
+on:
+  push:
+    paths:
+      - 'animasi-edukasi-3d.zip'
+      - '.github/workflows/render-3d.yml'
+  workflow_dispatch:
+    inputs:
+      episode:
+        description: 'ID folder episode di dalam episodes/'
+        required: true
+        default: '01-apa-itu-ip'
+        type: string
+      enable_tts:
+        description: 'Generate voiceover otomatis pakai Edge-TTS?'
+        required: false
+        default: false
+        type: boolean
+      voice:
+        description: 'Nama voice Edge-TTS'
+        required: false
+        default: 'id-ID-ArdiNeural'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: render-3d-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unzip-and-render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      ZIP_FILE: animasi-edukasi-3d.zip
+      WORK_DIR: animasi-edukasi-3d
+      EPISODE_ID: ${{ inputs.episode || '01-apa-itu-ip' }}
+      ENABLE_TTS: ${{ inputs.enable_tts || false }}
+      TTS_VOICE: ${{ inputs.voice || 'id-ID-ArdiNeural' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Unzip proyek 3D
+        run: |
+          set -euo pipefail
+          if [ -f "$ZIP_FILE" ]; then
+            rm -rf "$WORK_DIR"
+            unzip -oq "$ZIP_FILE" -d .
+            echo "OK: $ZIP_FILE diekstrak ke $WORK_DIR/"
+          elif [ -d "$WORK_DIR" ]; then
+            echo "INFO: $ZIP_FILE tidak ditemukan, memakai folder $WORK_DIR/ yang sudah ada."
+          else
+            echo "ERROR: $ZIP_FILE maupun folder $WORK_DIR/ tidak ditemukan di root repo."
+            exit 1
+          fi
+
+          if [ ! -f "$WORK_DIR/package.json" ]; then
+            echo "ERROR: package.json tidak ditemukan di $WORK_DIR/"
+            exit 1
+          fi
+
+      - name: Validasi ID episode
+        run: |
+          set -euo pipefail
+          if ! [[ "$EPISODE_ID" =~ ^[a-zA-Z0-9._-]+$ ]]; then
+            echo "ERROR: EPISODE_ID tidak valid: $EPISODE_ID"
+            exit 1
+          fi
+          if [ ! -f "$WORK_DIR/episodes/$EPISODE_ID/script.json" ]; then
+            echo "ERROR: script.json tidak ditemukan di $WORK_DIR/episodes/$EPISODE_ID/"
+            exit 1
+          fi
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Cache npm dan Chromium Remotion
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.npm
+            ~/.cache/remotion
+            ${{ env.WORK_DIR }}/node_modules/.remotion
+          key: remotion-${{ runner.os }}-${{ hashFiles('animasi-edukasi-3d/package.json') }}
+          restore-keys: |
+            remotion-${{ runner.os }}-
+
+      - name: Install system libs untuk Headless Chromium & ffmpeg
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          ASOUND_PKG="libasound2t64"
+          apt-cache show "$ASOUND_PKG" >/dev/null 2>&1 || ASOUND_PKG="libasound2"
+          sudo apt-get install -y --no-install-recommends \
+            ffmpeg \
+            libnss3 \
+            libatk1.0-0 \
+            libatk-bridge2.0-0 \
+            libcups2 \
+            libdrm2 \
+            libxkbcommon0 \
+            libxcomposite1 \
+            libxdamage1 \
+            libxfixes3 \
+            libxrandr2 \
+            libgbm1 \
+            "$ASOUND_PKG"
+
+      - name: Install dependensi Node.js
+        working-directory: animasi-edukasi-3d
+        run: |
+          set -euo pipefail
+          if [ -f "package-lock.json" ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Typecheck TypeScript
+        working-directory: animasi-edukasi-3d
+        run: npm run typecheck
+
+      - name: Fetch aset eksternal (skip otomatis jika prosedural)
+        working-directory: animasi-edukasi-3d
+        run: node scripts/fetch-assets.mjs --episode "$EPISODE_ID"
+
+      - name: Setup Python untuk Edge-TTS
+        if: env.ENABLE_TTS == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Generate voiceover Edge-TTS
+        if: env.ENABLE_TTS == 'true'
+        working-directory: animasi-edukasi-3d
+        run: |
+          set -euo pipefail
+          pip install --no-cache-dir -r scripts/requirements.txt
+          python3 scripts/generate-tts.py --episode "$EPISODE_ID" --voice "$TTS_VOICE"
+
+      - name: Render video Full 3D (Remotion + software WebGL)
+        working-directory: animasi-edukasi-3d
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          if [ "$ENABLE_TTS" = "true" ]; then
+            PROPS="{\"hasAudio\":true,\"audioSrc\":\"audio/${EPISODE_ID}.mp3\"}"
+          else
+            PROPS="{\"hasAudio\":false}"
+          fi
+          npx remotion render src/index.ts ApaItuIP "out/${EPISODE_ID}.mp4" \
+            --gl=swangle \
+            --props="$PROPS" \
+            --concurrency=2
+
+      - name: Upload hasil video MP4
+        uses: actions/upload-artifact@v4
+        with:
+          name: video-${{ env.EPISODE_ID }}
+          path: animasi-edukasi-3d/out/${{ env.EPISODE_ID }}.mp4
+          if-no-files-found: error
+          retention-days: 14
+          
